@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import re
 from collections import defaultdict
 
 from telegram import Update
@@ -61,8 +62,27 @@ def parse_state(raw: bytes) -> dict:
     return chats
 
 
+def get_participants(msgs: list) -> list:
+    """Уникальные имена участников в порядке первого появления."""
+    names = []
+    for _, name, _, _ in msgs:
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def title_line(names: list) -> str:
+    if len(names) == 2:
+        return f"Переписка: {names[0]} и {names[1]}"
+    if len(names) == 1:
+        return f"Переписка: {names[0]} (второй участник в файле не найден)"
+    return "Переписка: " + ", ".join(names)
+
+
 def format_chat(chat_id: int, msgs: list) -> str:
-    lines = [f"Чат {chat_id} — сообщений: {len(msgs)}", "=" * 40, ""]
+    names = get_participants(msgs)
+    # первая строка — кто эти люди, дальше полная переписка
+    lines = [title_line(names), f"Чат {chat_id} — сообщений: {len(msgs)}", "=" * 40, ""]
     for msg_id, name, text, kind in msgs:
         label = KIND_LABELS.get(kind, f"[{kind}]") if kind else ""
         body = " ".join(x for x in (label, text) if x)
@@ -70,10 +90,16 @@ def format_chat(chat_id: int, msgs: list) -> str:
     return "\n".join(lines)
 
 
+def safe_filename(names: list, chat_id: int) -> str:
+    base = "_".join(names[:2]) or "chat"
+    base = re.sub(r"[^\w\-]+", "_", base, flags=re.UNICODE).strip("_")
+    return f"переписка_{base}_{chat_id}.txt"
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Привет! Кинь мне файл bot_state.json — я соберу из него переписку "
-        "и пришлю по одному .txt на каждый чат."
+        "и пришлю документ с полной перепиской двух людей (в первой строке — кто они)."
     )
 
 
@@ -99,12 +125,12 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"Нашёл чатов: {len(chats)}. Собираю…")
 
     for chat_id, msgs in chats.items():
+        names = get_participants(msgs)
         text = format_chat(chat_id, msgs)
         buf = io.BytesIO(text.encode("utf-8"))
-        name = msgs[0][1]
-        buf.name = f"chat_{name}_{chat_id}.txt".replace(" ", "_")
+        buf.name = safe_filename(names, chat_id)
         await update.message.reply_document(
-            buf, caption=f"{name}: {len(msgs)} сообщ."
+            buf, caption=f"{' и '.join(names[:2])}: {len(msgs)} сообщ."
         )
 
 
